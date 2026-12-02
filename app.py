@@ -9,6 +9,10 @@ from werkzeug.security import generate_password_hash, check_password_hash
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "opentech-secret-key-2026")
 
+# Master Admin Credentials (Render Environment Variables se aayenge)
+MASTER_ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@opentech.in").strip().lower()
+MASTER_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@123")
+
 def get_db():
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
@@ -20,7 +24,7 @@ def init_db():
     try:
         conn = get_db()
         c = conn.cursor()
-        # Institutes table for custom branding per institute
+        # Institutes table
         c.execute('''CREATE TABLE IF NOT EXISTS institutes (
             id SERIAL PRIMARY KEY,
             institute_name TEXT NOT NULL,
@@ -51,6 +55,22 @@ def init_db():
             paid_at TEXT,
             FOREIGN KEY(user_id) REFERENCES users(id)
         )''')
+        
+        # Default Institute Create karein agar nahi hai
+        c.execute("SELECT * FROM institutes WHERE id = 1")
+        if not c.fetchone():
+            c.execute(
+                "INSERT INTO institutes (institute_name, logo_url, address) VALUES (%s, %s, %s)",
+                ("OpenTech Academy", "", "India")
+            )
+
+        # Master Admin Create/Sync karein
+        c.execute("SELECT * FROM users WHERE email = %s", (MASTER_ADMIN_EMAIL,))
+        if not c.fetchone():
+            c.execute(
+                "INSERT INTO users (institute_id, name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
+                (1, "Master Admin", MASTER_ADMIN_EMAIL, generate_password_hash(MASTER_ADMIN_PASSWORD), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
+            )
         conn.commit()
         conn.close()
     except Exception as e:
@@ -68,7 +88,7 @@ def admin_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if session.get("role") != "admin":
-            flash("Access Denied: Admin only.", "danger")
+            flash("Access Denied: Unauthorized access.", "danger")
             return redirect(url_for("dashboard"))
         return f(*args, **kwargs)
     return decorated
@@ -82,7 +102,7 @@ def get_institute(institute_id=1):
             return inst
     except Exception:
         pass
-    return {"id": 1, "institute_name": "My Academy", "logo_url": "", "address": "India"}
+    return {"id": 1, "institute_name": "OpenTech Academy", "logo_url": "", "address": "India"}
 
 BASE_HTML = """
 <!DOCTYPE html>
@@ -90,7 +110,7 @@ BASE_HTML = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Institute Portal</title>
+    <title>Portal</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <style>
         body { background-color: #0f172a; color: #f8fafc; font-family: 'Segoe UI', sans-serif; }
@@ -109,11 +129,10 @@ BASE_HTML = """
 <body>
 <nav class="navbar navbar-expand-lg navbar-dark px-4 py-3">
     <a class="navbar-brand fw-bold text-info" href="/">
-        ⚡ Portal Dashboard
+        ⚡ Portal
     </a>
     <div class="ms-auto d-flex align-items-center gap-3">
         {% if session.get('user_id') %}
-            <span class="badge badge-{{ session.get('role') }} text-uppercase px-3 py-2">{{ session.get('role') }}</span>
             <span class="text-light small">{{ session.get('user_name') }}</span>
             <a href="{{ url_for('logout') }}" class="btn btn-outline-danger btn-sm">Logout</a>
         {% endif %}
@@ -164,78 +183,17 @@ def login():
         <div class="col-md-5">
             <div class="card p-4 shadow">
                 <h3 class="text-center text-info mb-3">Sign In</h3>
-                <p class="text-center text-secondary small">Access your institute dashboard</p>
+                <p class="text-center text-secondary small">Authorized Access Only</p>
                 <form method="POST">
                     <div class="mb-3"><label class="form-label">Email Address</label><input type="email" name="email" class="form-control" required></div>
                     <div class="mb-3"><label class="form-label">Password</label><input type="password" name="password" class="form-control" required></div>
-                    <button type="submit" class="btn btn-info w-100 fw-bold mb-3">Sign In</button>
+                    <button type="submit" class="btn btn-info w-100 fw-bold">Sign In</button>
                 </form>
-                <div class="text-center">
-                    <small class="text-secondary">Want to register your own institute?</small><br>
-                    <a href="/register" class="text-info text-decoration-none fw-bold">Register Institute / Admin</a>
-                </div>
             </div>
         </div>
     </div>
     """
     return render_template_string(BASE_HTML, content=login_html)
-
-@app.route("/register", methods=["GET", "POST"])
-def register():
-    if request.method == "POST":
-        institute_name = request.form.get("institute_name").strip()
-        logo_url = request.form.get("logo_url", "").strip()
-        address = request.form.get("address", "").strip()
-        admin_name = request.form.get("admin_name").strip()
-        email = request.form.get("email").strip().lower()
-        password = request.form.get("password")
-
-        try:
-            conn = get_db()
-            # 1. Create Institute
-            c = conn.cursor()
-            c.execute("INSERT INTO institutes (institute_name, logo_url, address) VALUES (%s, %s, %s) RETURNING id", 
-                      (institute_name, logo_url, address))
-            institute_id = c.fetchone()[0]
-
-            # 2. Create Admin User for this Institute
-            c.execute(
-                "INSERT INTO users (institute_id, name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
-                (institute_id, admin_name, email, generate_password_hash(password), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
-            )
-            conn.commit()
-            conn.close()
-            flash("Institute registered successfully! Please login with your admin credentials.", "success")
-            return redirect(url_for("login"))
-        except Exception as e:
-            flash(f"Registration error (Email might already exist): {e}", "danger")
-
-    register_html = """
-    <div class="row justify-content-center mt-4">
-        <div class="col-md-6">
-            <div class="card p-4 shadow">
-                <h3 class="text-center text-info mb-3">Register Your Institute</h3>
-                <form method="POST">
-                    <h5 class="text-warning mb-2">Institute Details</h5>
-                    <div class="mb-2"><label>Institute Name</label><input type="text" name="institute_name" class="form-control" required></div>
-                    <div class="mb-2"><label>Logo Image URL</label><input type="url" name="logo_url" placeholder="https://example.com/logo.png" class="form-control"></div>
-                    <div class="mb-3"><label>Address / Location</label><input type="text" name="address" class="form-control"></div>
-                    
-                    <h5 class="text-warning mb-2">Admin Account Details</h5>
-                    <div class="mb-2"><label>Admin Full Name</label><input type="text" name="admin_name" class="form-control" required></div>
-                    <div class="mb-2"><label>Admin Email (Login ID)</label><input type="email" name="email" class="form-control" required></div>
-                    <div class="mb-3"><label>Password</label><input type="password" name="password" class="form-control" required></div>
-                    
-                    <button type="submit" class="btn btn-info w-100 fw-bold">Register Institute</button>
-                </form>
-                <div class="text-center mt-3">
-                    <a href="/" class="text-secondary text-decoration-none">Already have an account? Sign In</a>
-                </div>
-            </div>
-        </div>
-    </div>
-    """
-    return render_template_string(BASE_HTML, content=register_html)
 
 @app.route("/dashboard")
 @login_required
@@ -248,12 +206,12 @@ def dashboard():
         user_id = session["user_id"]
 
         if role == "admin":
-            users = conn.execute("SELECT * FROM users WHERE institute_id = %s AND role != 'admin' ORDER BY id DESC", (institute_id,)).fetchall()
+            users = conn.execute("SELECT * FROM users WHERE id != %s ORDER BY id DESC", (user_id,)).fetchall()
             payments = conn.execute("""
                 SELECT p.*, u.name as user_name, u.email as user_email, u.role as user_role 
                 FROM payments p JOIN users u ON p.user_id = u.id 
-                WHERE u.institute_id = %s ORDER BY p.id DESC
-            """, (institute_id,)).fetchall()
+                ORDER BY p.id DESC
+            """).fetchall()
             
             user_rows = ""
             for u in users:
@@ -343,8 +301,8 @@ def dashboard():
                         </div>
                     </div>
                     <div class="d-flex gap-2">
-                        <button class="btn btn-outline-info" data-bs-toggle="modal" data-bs-target="#settingsModal">⚙️ Update Institute</button>
-                        <button class="btn btn-info fw-bold" data-bs-toggle="modal" data-bs-target="#createAccountModal">+ Add User</button>
+                        <button class="btn btn-outline-info" data-bs-toggle="modal" data-bs-target="#settingsModal">⚙️ Institute Branding</button>
+                        <button class="btn btn-info fw-bold" data-bs-toggle="modal" data-bs-target="#createAccountModal">+ Grant Access / Add User</button>
                     </div>
                 </div>
             </div>
@@ -371,11 +329,17 @@ def dashboard():
             <div class="modal fade" id="createAccountModal" tabindex="-1">
               <div class="modal-dialog">
                 <form method="POST" action="/admin/create_account" class="modal-content">
-                  <div class="modal-header"><h5 class="modal-title text-info">Create Student / Teacher Account</h5></div>
+                  <div class="modal-header"><h5 class="modal-title text-info">Authorize New User</h5></div>
                   <div class="modal-body">
-                    <div class="mb-2"><label>Role</label><select name="role" class="form-select"><option value="student">Student</option><option value="teacher">Teacher</option></select></div>
+                    <div class="mb-2"><label>Access Level (Role)</label>
+                        <select name="role" class="form-select">
+                            <option value="student">Student</option>
+                            <option value="teacher">Teacher</option>
+                            <option value="admin">Co-Admin (Authorized Access)</option>
+                        </select>
+                    </div>
                     <div class="mb-2"><label>Full Name</label><input type="text" name="name" class="form-control" required></div>
-                    <div class="mb-2"><label>Email Address</label><input type="email" name="email" class="form-control" required></div>
+                    <div class="mb-2"><label>Email Address (Login ID)</label><input type="email" name="email" class="form-control" required></div>
                     <div class="mb-2"><label>Password</label><input type="text" name="password" class="form-control" required></div>
                     <div class="mb-2"><label>Course / Subject</label><input type="text" name="course_or_subject" class="form-control"></div>
                     <div class="row">
@@ -385,18 +349,18 @@ def dashboard():
                   </div>
                   <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-info">Create</button>
+                    <button type="submit" class="btn btn-info">Create & Authorize</button>
                   </div>
                 </form>
               </div>
             </div>
 
             <div class="card p-3 mb-4">
-                <h5 class="mb-3">Manage Institute Users</h5>
+                <h5 class="mb-3">Authorized Users & Students</h5>
                 <div class="table-responsive">
                     <table class="table table-dark table-hover align-middle">
                         <thead><tr><th>User</th><th>Role</th><th>Course</th><th>Total Fee</th><th>Disc.</th><th>Net</th><th>Paid</th><th>Remain</th><th>Actions</th></tr></thead>
-                        <tbody>{user_rows or '<tr><td colspan="9" class="text-center text-secondary">No users found.</td></tr>'}</tbody>
+                        <tbody>{user_rows or '<tr><td colspan="9" class="text-center text-secondary">No users added yet.</td></tr>'}</tbody>
                     </table>
                 </div>
             </div>
@@ -478,7 +442,7 @@ def dashboard():
 @admin_required
 def update_settings():
     institute_id = session.get("institute_id", 1)
-    name = request.form.get("institute_name", "My Academy").strip()
+    name = request.form.get("institute_name", "OpenTech Academy").strip()
     logo = request.form.get("logo_url", "").strip()
     address = request.form.get("address", "").strip()
     conn = get_db()
@@ -508,7 +472,7 @@ def create_account():
             (institute_id, name, email, generate_password_hash(password), role, course, total_fee, fixed_discount, datetime.now().strftime("%Y-%m-%d %H:%M"))
         )
         conn.commit()
-        flash(f"{role.capitalize()} account created successfully!", "success")
+        flash(f"Access granted! {role.capitalize()} account created.", "success")
     except Exception as e:
         flash(f"Error creating account (Email may already exist): {e}", "danger")
     finally:
