@@ -44,6 +44,10 @@ def init_db():
             fixed_discount REAL DEFAULT 0,
             created_at TEXT
         )''')
+        
+        # Safely add institute_id column if missing in existing table
+        c.execute('''ALTER TABLE users ADD COLUMN IF NOT EXISTS institute_id INTEGER DEFAULT 1''')
+
         # Payments table
         c.execute('''CREATE TABLE IF NOT EXISTS payments (
             id SERIAL PRIMARY KEY,
