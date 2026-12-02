@@ -8,7 +8,6 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "opentech-secret-key-2026")
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@123")
 
 def get_db():
     database_url = os.environ.get("DATABASE_URL")
@@ -21,9 +20,17 @@ def init_db():
     try:
         conn = get_db()
         c = conn.cursor()
-        # Users table
+        # Institutes table for custom branding per institute
+        c.execute('''CREATE TABLE IF NOT EXISTS institutes (
+            id SERIAL PRIMARY KEY,
+            institute_name TEXT NOT NULL,
+            logo_url TEXT DEFAULT '',
+            address TEXT DEFAULT ''
+        )''')
+        # Users table (Admin, Teacher, Student)
         c.execute('''CREATE TABLE IF NOT EXISTS users (
             id SERIAL PRIMARY KEY,
+            institute_id INTEGER DEFAULT 1,
             name TEXT NOT NULL,
             email TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
@@ -44,33 +51,10 @@ def init_db():
             paid_at TEXT,
             FOREIGN KEY(user_id) REFERENCES users(id)
         )''')
-        # Institute Settings table
-        c.execute('''CREATE TABLE IF NOT EXISTS institute_settings (
-            id SERIAL PRIMARY KEY,
-            institute_name TEXT DEFAULT 'My Institute',
-            logo_url TEXT DEFAULT '',
-            address TEXT DEFAULT ''
-        )''')
-        
-        # Default Admin
-        c.execute("SELECT * FROM users WHERE role = 'admin'")
-        if not c.fetchone():
-            c.execute(
-                "INSERT INTO users (name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s)",
-                ("Super Admin", "admin@institute.in", generate_password_hash(ADMIN_PASSWORD), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
-            )
-        
-        # Default Institute Settings
-        c.execute("SELECT * FROM institute_settings WHERE id = 1")
-        if not c.fetchone():
-            c.execute(
-                "INSERT INTO institute_settings (institute_name, logo_url, address) VALUES (%s, %s, %s)",
-                ("OpenTech Academy", "", "India")
-            )
         conn.commit()
         conn.close()
     except Exception as e:
-        print(f"Database Initialization Error: {e}")
+        print(f"Database Init Error: {e}")
 
 def login_required(f):
     @wraps(f)
@@ -89,16 +73,16 @@ def admin_required(f):
         return f(*args, **kwargs)
     return decorated
 
-def get_institute():
+def get_institute(institute_id=1):
     try:
         conn = get_db()
-        inst = conn.execute("SELECT * FROM institute_settings WHERE id = 1").fetchone()
+        inst = conn.execute("SELECT * FROM institutes WHERE id = %s", (institute_id,)).fetchone()
         conn.close()
         if inst:
             return inst
     except Exception:
         pass
-    return {"institute_name": "OpenTech Academy", "logo_url": "", "address": "India"}
+    return {"id": 1, "institute_name": "My Academy", "logo_url": "", "address": "India"}
 
 BASE_HTML = """
 <!DOCTYPE html>
@@ -106,7 +90,7 @@ BASE_HTML = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{{ inst['institute_name'] }} | Portal</title>
+    <title>Institute Portal</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <style>
         body { background-color: #0f172a; color: #f8fafc; font-family: 'Segoe UI', sans-serif; }
@@ -125,10 +109,7 @@ BASE_HTML = """
 <body>
 <nav class="navbar navbar-expand-lg navbar-dark px-4 py-3">
     <a class="navbar-brand fw-bold text-info" href="/">
-        {% if inst.get('logo_url') %}
-            <img src="{{ inst['logo_url'] }}" alt="Logo" height="30" class="me-2 rounded-circle">
-        {% endif %}
-        ⚡ {{ inst['institute_name'] }}
+        ⚡ Portal Dashboard
     </a>
     <div class="ms-auto d-flex align-items-center gap-3">
         {% if session.get('user_id') %}
@@ -159,7 +140,6 @@ BASE_HTML = """
 
 @app.route("/", methods=["GET", "POST"])
 def login():
-    inst = get_institute()
     if "user_id" in session:
         return redirect(url_for("dashboard"))
     if request.method == "POST":
@@ -173,43 +153,107 @@ def login():
                 session["user_id"] = user["id"]
                 session["user_name"] = user["name"]
                 session["role"] = user["role"]
+                session["institute_id"] = user["institute_id"]
                 return redirect(url_for("dashboard"))
             flash("Invalid Email or Password!", "danger")
         except Exception as e:
-            flash(f"Database error: {e}", "danger")
+            flash(f"Login error: {e}", "danger")
 
-    login_html = f"""
+    login_html = """
     <div class="row justify-content-center mt-5">
         <div class="col-md-5">
             <div class="card p-4 shadow">
-                <h3 class="text-center text-info mb-3">{inst['institute_name']} Login</h3>
-                <p class="text-center text-secondary small">Sign in to access your dashboard</p>
+                <h3 class="text-center text-info mb-3">Sign In</h3>
+                <p class="text-center text-secondary small">Access your institute dashboard</p>
                 <form method="POST">
                     <div class="mb-3"><label class="form-label">Email Address</label><input type="email" name="email" class="form-control" required></div>
                     <div class="mb-3"><label class="form-label">Password</label><input type="password" name="password" class="form-control" required></div>
-                    <button type="submit" class="btn btn-info w-100 fw-bold">Sign In</button>
+                    <button type="submit" class="btn btn-info w-100 fw-bold mb-3">Sign In</button>
                 </form>
+                <div class="text-center">
+                    <small class="text-secondary">Want to register your own institute?</small><br>
+                    <a href="/register" class="text-info text-decoration-none fw-bold">Register Institute / Admin</a>
+                </div>
             </div>
         </div>
     </div>
     """
-    return render_template_string(BASE_HTML, content=login_html, inst=inst)
+    return render_template_string(BASE_HTML, content=login_html)
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        institute_name = request.form.get("institute_name").strip()
+        logo_url = request.form.get("logo_url", "").strip()
+        address = request.form.get("address", "").strip()
+        admin_name = request.form.get("admin_name").strip()
+        email = request.form.get("email").strip().lower()
+        password = request.form.get("password")
+
+        try:
+            conn = get_db()
+            # 1. Create Institute
+            c = conn.cursor()
+            c.execute("INSERT INTO institutes (institute_name, logo_url, address) VALUES (%s, %s, %s) RETURNING id", 
+                      (institute_name, logo_url, address))
+            institute_id = c.fetchone()[0]
+
+            # 2. Create Admin User for this Institute
+            c.execute(
+                "INSERT INTO users (institute_id, name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
+                (institute_id, admin_name, email, generate_password_hash(password), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
+            )
+            conn.commit()
+            conn.close()
+            flash("Institute registered successfully! Please login with your admin credentials.", "success")
+            return redirect(url_for("login"))
+        except Exception as e:
+            flash(f"Registration error (Email might already exist): {e}", "danger")
+
+    register_html = """
+    <div class="row justify-content-center mt-4">
+        <div class="col-md-6">
+            <div class="card p-4 shadow">
+                <h3 class="text-center text-info mb-3">Register Your Institute</h3>
+                <form method="POST">
+                    <h5 class="text-warning mb-2">Institute Details</h5>
+                    <div class="mb-2"><label>Institute Name</label><input type="text" name="institute_name" class="form-control" required></div>
+                    <div class="mb-2"><label>Logo Image URL</label><input type="url" name="logo_url" placeholder="https://example.com/logo.png" class="form-control"></div>
+                    <div class="mb-3"><label>Address / Location</label><input type="text" name="address" class="form-control"></div>
+                    
+                    <h5 class="text-warning mb-2">Admin Account Details</h5>
+                    <div class="mb-2"><label>Admin Full Name</label><input type="text" name="admin_name" class="form-control" required></div>
+                    <div class="mb-2"><label>Admin Email (Login ID)</label><input type="email" name="email" class="form-control" required></div>
+                    <div class="mb-3"><label>Password</label><input type="password" name="password" class="form-control" required></div>
+                    
+                    <button type="submit" class="btn btn-info w-100 fw-bold">Register Institute</button>
+                </form>
+                <div class="text-center mt-3">
+                    <a href="/" class="text-secondary text-decoration-none">Already have an account? Sign In</a>
+                </div>
+            </div>
+        </div>
+    </div>
+    """
+    return render_template_string(BASE_HTML, content=register_html)
 
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    inst = get_institute()
+    institute_id = session.get("institute_id", 1)
+    inst = get_institute(institute_id)
     try:
         conn = get_db()
         role = session["role"]
         user_id = session["user_id"]
 
         if role == "admin":
-            users = conn.execute("SELECT * FROM users WHERE role != 'admin' ORDER BY id DESC").fetchall()
+            users = conn.execute("SELECT * FROM users WHERE institute_id = %s AND role != 'admin' ORDER BY id DESC", (institute_id,)).fetchall()
             payments = conn.execute("""
                 SELECT p.*, u.name as user_name, u.email as user_email, u.role as user_role 
-                FROM payments p JOIN users u ON p.user_id = u.id ORDER BY p.id DESC
-            """).fetchall()
+                FROM payments p JOIN users u ON p.user_id = u.id 
+                WHERE u.institute_id = %s ORDER BY p.id DESC
+            """, (institute_id,)).fetchall()
             
             user_rows = ""
             for u in users:
@@ -286,12 +330,22 @@ def dashboard():
                 </tr>
                 """
 
+            logo_display = f'<img src="{inst["logo_url"]}" height="35" class="me-2 rounded-circle">' if inst.get('logo_url') else ''
+
             admin_html = f"""
-            <div class="d-flex justify-content-between align-items-center mb-4">
-                <h3>Admin Control Panel</h3>
-                <div class="d-flex gap-2">
-                    <button class="btn btn-outline-info" data-bs-toggle="modal" data-bs-target="#settingsModal">⚙️ Institute Settings</button>
-                    <button class="btn btn-info fw-bold" data-bs-toggle="modal" data-bs-target="#createAccountModal">+ Add Account</button>
+            <div class="card p-4 mb-4">
+                <div class="d-flex justify-content-between align-items-center">
+                    <div class="d-flex align-items-center">
+                        {logo_display}
+                        <div>
+                            <h3 class="text-info mb-0">{inst['institute_name']}</h3>
+                            <small class="text-secondary">{inst['address']}</small>
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-outline-info" data-bs-toggle="modal" data-bs-target="#settingsModal">⚙️ Update Institute</button>
+                        <button class="btn btn-info fw-bold" data-bs-toggle="modal" data-bs-target="#createAccountModal">+ Add User</button>
+                    </div>
                 </div>
             </div>
 
@@ -299,7 +353,7 @@ def dashboard():
             <div class="modal fade" id="settingsModal" tabindex="-1">
               <div class="modal-dialog">
                 <form method="POST" action="/admin/update_settings" class="modal-content">
-                  <div class="modal-header"><h5 class="modal-title text-info">Update Institute Details</h5></div>
+                  <div class="modal-header"><h5 class="modal-title text-info">Update Institute Branding</h5></div>
                   <div class="modal-body">
                     <div class="mb-3"><label>Institute Name</label><input type="text" name="institute_name" value="{inst['institute_name']}" class="form-control" required></div>
                     <div class="mb-3"><label>Logo Image URL</label><input type="url" name="logo_url" value="{inst['logo_url']}" placeholder="https://example.com/logo.png" class="form-control"></div>
@@ -307,7 +361,7 @@ def dashboard():
                   </div>
                   <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-info">Save Settings</button>
+                    <button type="submit" class="btn btn-info">Save</button>
                   </div>
                 </form>
               </div>
@@ -338,7 +392,7 @@ def dashboard():
             </div>
 
             <div class="card p-3 mb-4">
-                <h5 class="mb-3">Manage Users</h5>
+                <h5 class="mb-3">Manage Institute Users</h5>
                 <div class="table-responsive">
                     <table class="table table-dark table-hover align-middle">
                         <thead><tr><th>User</th><th>Role</th><th>Course</th><th>Total Fee</th><th>Disc.</th><th>Net</th><th>Paid</th><th>Remain</th><th>Actions</th></tr></thead>
@@ -358,7 +412,7 @@ def dashboard():
             </div>
             """
             conn.close()
-            return render_template_string(BASE_HTML, content=admin_html, inst=inst)
+            return render_template_string(BASE_HTML, content=admin_html)
 
         # Student/Teacher view
         u = conn.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
@@ -381,15 +435,23 @@ def dashboard():
             </tr>
             """
 
+        logo_display = f'<img src="{inst["logo_url"]}" height="40" class="me-2 rounded-circle">' if inst.get('logo_url') else ''
+
         user_html = f"""
         <div class="card p-4 mb-4">
             <div class="d-flex justify-content-between align-items-center">
-                <div>
-                    <h3 class="text-info mb-1">Welcome, {u['name']}</h3>
-                    <p class="text-secondary mb-0">Email: {u['email']} | Course: <strong>{u['course_or_subject']}</strong></p>
+                <div class="d-flex align-items-center">
+                    {logo_display}
+                    <div>
+                        <h4 class="text-info mb-0">{inst['institute_name']}</h4>
+                        <small class="text-secondary">{inst['address']}</small>
+                    </div>
                 </div>
                 <span class="badge badge-{u['role']} fs-6 text-uppercase">{u['role']}</span>
             </div>
+            <hr class="border-secondary">
+            <h5 class="mb-1">Welcome, {u['name']}</h5>
+            <p class="text-secondary mb-0">Email: {u['email']} | Course: <strong>{u['course_or_subject']}</strong></p>
         </div>
         <div class="row g-3 mb-4 text-center">
             <div class="col-md-3"><div class="card p-3"><small class="text-secondary">Total Fee</small><h4>₹{u['total_fee']:.0f}</h4></div></div>
@@ -407,28 +469,30 @@ def dashboard():
             </div>
         </div>
         """
-        return render_template_string(BASE_HTML, content=user_html, inst=inst)
+        return render_template_string(BASE_HTML, content=user_html)
     except Exception as e:
-        return f"<h3 style='color:red; padding:20px;'>Database Connection Error: {e}</h3>"
+        return f"<h3 style='color:red; padding:20px;'>Dashboard Error: {e}</h3>"
 
 @app.route("/admin/update_settings", methods=["POST"])
 @login_required
 @admin_required
 def update_settings():
-    name = request.form.get("institute_name", "OpenTech Academy").strip()
+    institute_id = session.get("institute_id", 1)
+    name = request.form.get("institute_name", "My Academy").strip()
     logo = request.form.get("logo_url", "").strip()
     address = request.form.get("address", "").strip()
     conn = get_db()
-    conn.execute("UPDATE institute_settings SET institute_name = %s, logo_url = %s, address = %s WHERE id = 1", (name, logo, address))
+    conn.execute("UPDATE institutes SET institute_name = %s, logo_url = %s, address = %s WHERE id = %s", (name, logo, address, institute_id))
     conn.commit()
     conn.close()
-    flash("Institute settings updated successfully!", "success")
+    flash("Institute branding updated successfully!", "success")
     return redirect(url_for("dashboard"))
 
 @app.route("/admin/create_account", methods=["POST"])
 @login_required
 @admin_required
 def create_account():
+    institute_id = session.get("institute_id", 1)
     name = request.form.get("name").strip()
     email = request.form.get("email").strip().lower()
     password = request.form.get("password")
@@ -440,13 +504,13 @@ def create_account():
     conn = get_db()
     try:
         conn.execute(
-            "INSERT INTO users (name, email, password_hash, role, course_or_subject, total_fee, fixed_discount, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (name, email, generate_password_hash(password), role, course, total_fee, fixed_discount, datetime.now().strftime("%Y-%m-%d %H:%M"))
+            "INSERT INTO users (institute_id, name, email, password_hash, role, course_or_subject, total_fee, fixed_discount, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (institute_id, name, email, generate_password_hash(password), role, course, total_fee, fixed_discount, datetime.now().strftime("%Y-%m-%d %H:%M"))
         )
         conn.commit()
-        flash(f"{role.capitalize()} account created!", "success")
-    except Exception:
-        flash("Email already exists!", "danger")
+        flash(f"{role.capitalize()} account created successfully!", "success")
+    except Exception as e:
+        flash(f"Error creating account (Email may already exist): {e}", "danger")
     finally:
         conn.close()
     return redirect(url_for("dashboard"))
@@ -461,7 +525,7 @@ def update_fee(user_id):
     conn.execute("UPDATE users SET total_fee = %s, fixed_discount = %s WHERE id = %s", (total_fee, fixed_discount, user_id))
     conn.commit()
     conn.close()
-    flash("Fee updated successfully!", "success")
+    flash("Fee & discount updated successfully!", "success")
     return redirect(url_for("dashboard"))
 
 @app.route("/admin/add_payment/<int:user_id>", methods=["POST"])
@@ -471,7 +535,7 @@ def add_payment(user_id):
     amount_paid = float(request.form.get("amount_paid", 0))
     payment_mode = request.form.get("payment_mode")
     remarks = request.form.get("remarks", "")
-    receipt_no = f"OTA-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    receipt_no = f"REC-{datetime.now().strftime('%Y%m%d%H%M%S')}"
 
     conn = get_db()
     conn.execute(
@@ -486,20 +550,24 @@ def add_payment(user_id):
 @app.route("/receipt/<receipt_no>")
 @login_required
 def view_receipt(receipt_no):
-    inst = get_institute()
     conn = get_db()
     payment = conn.execute("""
-        SELECT p.*, u.name, u.email, u.role, u.course_or_subject, u.total_fee, u.fixed_discount 
+        SELECT p.*, u.name, u.email, u.role, u.course_or_subject, u.total_fee, u.fixed_discount, u.institute_id
         FROM payments p JOIN users u ON p.user_id = u.id WHERE p.receipt_no = %s
     """, (receipt_no,)).fetchone()
-    conn.close()
-
+    
     if not payment:
+        conn.close()
         return "Receipt Not Found", 404
+        
     if session["role"] != "admin" and payment["user_id"] != session["user_id"]:
+        conn.close()
         return "Unauthorized", 403
 
-    logo_tag = f'<img src="{inst["logo_url"]}" height="40" class="me-2">' if inst.get('logo_url') else ''
+    inst = get_institute(payment["institute_id"])
+    conn.close()
+
+    logo_tag = f'<img src="{inst["logo_url"]}" height="45" class="me-2">' if inst.get('logo_url') else ''
 
     return f"""
     <!DOCTYPE html>
@@ -513,7 +581,10 @@ def view_receipt(receipt_no):
             <div class="d-flex justify-content-between align-items-center border-bottom pb-3 mb-3">
                 <div class="d-flex align-items-center">
                     {logo_tag}
-                    <div><h4 class="fw-bold text-primary mb-0">{inst['institute_name']}</h4><small class="text-muted">{inst['address']}</small></div>
+                    <div>
+                        <h4 class="fw-bold text-primary mb-0">{inst['institute_name']}</h4>
+                        <small class="text-muted">{inst['address']}</small>
+                    </div>
                 </div>
                 <div class="text-end"><strong>Receipt #:</strong> {payment['receipt_no']}<br><small>{payment['paid_at']}</small></div>
             </div>
