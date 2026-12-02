@@ -12,60 +12,65 @@ ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@123")
 
 def get_db():
     database_url = os.environ.get("DATABASE_URL")
+    if not database_url:
+        raise Exception("DATABASE_URL environment variable is not set!")
     conn = psycopg2.connect(database_url, cursor_factory=psycopg2.extras.DictCursor)
     return conn
 
 def init_db():
-    conn = get_db()
-    c = conn.cursor()
-    # Users table
-    c.execute('''CREATE TABLE IF NOT EXISTS users (
-        id SERIAL PRIMARY KEY,
-        name TEXT NOT NULL,
-        email TEXT UNIQUE NOT NULL,
-        password_hash TEXT NOT NULL,
-        role TEXT NOT NULL CHECK(role IN ('admin', 'teacher', 'student')),
-        course_or_subject TEXT DEFAULT '',
-        total_fee REAL DEFAULT 0,
-        fixed_discount REAL DEFAULT 0,
-        created_at TEXT
-    )''')
-    # Payments table
-    c.execute('''CREATE TABLE IF NOT EXISTS payments (
-        id SERIAL PRIMARY KEY,
-        receipt_no TEXT UNIQUE NOT NULL,
-        user_id INTEGER NOT NULL,
-        amount_paid REAL NOT NULL,
-        payment_mode TEXT NOT NULL,
-        remarks TEXT DEFAULT '',
-        paid_at TEXT,
-        FOREIGN KEY(user_id) REFERENCES users(id)
-    )''')
-    # Institute Settings table for custom branding
-    c.execute('''CREATE TABLE IF NOT EXISTS institute_settings (
-        id SERIAL PRIMARY KEY,
-        institute_name TEXT DEFAULT 'My Institute',
-        logo_url TEXT DEFAULT '',
-        address TEXT DEFAULT ''
-    )''')
-    
-    # Default Admin
-    c.execute("SELECT * FROM users WHERE role = 'admin'")
-    if not c.fetchone():
-        c.execute(
-            "INSERT INTO users (name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s)",
-            ("Super Admin", "admin@institute.in", generate_password_hash(ADMIN_PASSWORD), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
-        )
-    
-    # Default Institute Settings
-    c.execute("SELECT * FROM institute_settings WHERE id = 1")
-    if not c.fetchone():
-        c.execute(
-            "INSERT INTO institute_settings (institute_name, logo_url, address) VALUES (%s, %s, %s)",
-            ("My Awesome Institute", "", "City, India")
-        )
-    conn.commit()
-    conn.close()
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        # Users table
+        c.execute('''CREATE TABLE IF NOT EXISTS users (
+            id SERIAL PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('admin', 'teacher', 'student')),
+            course_or_subject TEXT DEFAULT '',
+            total_fee REAL DEFAULT 0,
+            fixed_discount REAL DEFAULT 0,
+            created_at TEXT
+        )''')
+        # Payments table
+        c.execute('''CREATE TABLE IF NOT EXISTS payments (
+            id SERIAL PRIMARY KEY,
+            receipt_no TEXT UNIQUE NOT NULL,
+            user_id INTEGER NOT NULL,
+            amount_paid REAL NOT NULL,
+            payment_mode TEXT NOT NULL,
+            remarks TEXT DEFAULT '',
+            paid_at TEXT,
+            FOREIGN KEY(user_id) REFERENCES users(id)
+        )''')
+        # Institute Settings table
+        c.execute('''CREATE TABLE IF NOT EXISTS institute_settings (
+            id SERIAL PRIMARY KEY,
+            institute_name TEXT DEFAULT 'My Institute',
+            logo_url TEXT DEFAULT '',
+            address TEXT DEFAULT ''
+        )''')
+        
+        # Default Admin
+        c.execute("SELECT * FROM users WHERE role = 'admin'")
+        if not c.fetchone():
+            c.execute(
+                "INSERT INTO users (name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s)",
+                ("Super Admin", "admin@institute.in", generate_password_hash(ADMIN_PASSWORD), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
+            )
+        
+        # Default Institute Settings
+        c.execute("SELECT * FROM institute_settings WHERE id = 1")
+        if not c.fetchone():
+            c.execute(
+                "INSERT INTO institute_settings (institute_name, logo_url, address) VALUES (%s, %s, %s)",
+                ("OpenTech Academy", "", "India")
+            )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"Database Initialization Error: {e}")
 
 def login_required(f):
     @wraps(f)
@@ -84,12 +89,16 @@ def admin_required(f):
         return f(*args, **kwargs)
     return decorated
 
-# Fetch institute branding helper
 def get_institute():
-    conn = get_db()
-    inst = conn.execute("SELECT * FROM institute_settings WHERE id = 1").fetchone()
-    conn.close()
-    return inst
+    try:
+        conn = get_db()
+        inst = conn.execute("SELECT * FROM institute_settings WHERE id = 1").fetchone()
+        conn.close()
+        if inst:
+            return inst
+    except Exception:
+        pass
+    return {"institute_name": "OpenTech Academy", "logo_url": "", "address": "India"}
 
 BASE_HTML = """
 <!DOCTYPE html>
@@ -156,15 +165,18 @@ def login():
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
-        conn = get_db()
-        user = conn.execute("SELECT * FROM users WHERE email = %s", (email,)).fetchone()
-        conn.close()
-        if user and check_password_hash(user["password_hash"], password):
-            session["user_id"] = user["id"]
-            session["user_name"] = user["name"]
-            session["role"] = user["role"]
-            return redirect(url_for("dashboard"))
-        flash("Invalid Email or Password!", "danger")
+        try:
+            conn = get_db()
+            user = conn.execute("SELECT * FROM users WHERE email = %s", (email,)).fetchone()
+            conn.close()
+            if user and check_password_hash(user["password_hash"], password):
+                session["user_id"] = user["id"]
+                session["user_name"] = user["name"]
+                session["role"] = user["role"]
+                return redirect(url_for("dashboard"))
+            flash("Invalid Email or Password!", "danger")
+        except Exception as e:
+            flash(f"Database error: {e}", "danger")
 
     login_html = f"""
     <div class="row justify-content-center mt-5">
@@ -187,180 +199,223 @@ def login():
 @login_required
 def dashboard():
     inst = get_institute()
-    conn = get_db()
-    role = session["role"]
-    user_id = session["user_id"]
+    try:
+        conn = get_db()
+        role = session["role"]
+        user_id = session["user_id"]
 
-    if role == "admin":
-        users = conn.execute("SELECT * FROM users WHERE role != 'admin' ORDER BY id DESC").fetchall()
-        payments = conn.execute("""
-            SELECT p.*, u.name as user_name, u.email as user_email, u.role as user_role 
-            FROM payments p JOIN users u ON p.user_id = u.id ORDER BY p.id DESC
-        """).fetchall()
-        
-        user_rows = ""
-        for u in users:
-            paid = conn.execute("SELECT COALESCE(SUM(amount_paid), 0) FROM payments WHERE user_id = %s", (u["id"],)).fetchone()[0]
-            net_fee = max(0, u["total_fee"] - u["fixed_discount"])
-            remaining = max(0, net_fee - paid)
-            user_rows += f"""
-            <tr>
-                <td><strong>{u['name']}</strong><br><small class="text-secondary">{u['email']}</small></td>
-                <td><span class="badge badge-{u['role']} text-uppercase">{u['role']}</span></td>
-                <td>{u['course_or_subject']}</td>
-                <td>₹{u['total_fee']:.0f}</td>
-                <td class="text-warning">- ₹{u['fixed_discount']:.0f}</td>
-                <td class="text-info fw-bold">₹{net_fee:.0f}</td>
-                <td class="text-success">₹{paid:.0f}</td>
-                <td class="text-danger fw-bold">₹{remaining:.0f}</td>
-                <td>
-                    <button class="btn btn-sm btn-outline-warning" data-bs-toggle="modal" data-bs-target="#editFeeModal{u['id']}">Edit Fee</button>
-                    <button class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#payModal{u['id']}">+ Pay</button>
-                </td>
-            </tr>
+        if role == "admin":
+            users = conn.execute("SELECT * FROM users WHERE role != 'admin' ORDER BY id DESC").fetchall()
+            payments = conn.execute("""
+                SELECT p.*, u.name as user_name, u.email as user_email, u.role as user_role 
+                FROM payments p JOIN users u ON p.user_id = u.id ORDER BY p.id DESC
+            """).fetchall()
+            
+            user_rows = ""
+            for u in users:
+                paid = conn.execute("SELECT COALESCE(SUM(amount_paid), 0) FROM payments WHERE user_id = %s", (u["id"],)).fetchone()[0]
+                net_fee = max(0, u["total_fee"] - u["fixed_discount"])
+                remaining = max(0, net_fee - paid)
+                user_rows += f"""
+                <tr>
+                    <td><strong>{u['name']}</strong><br><small class="text-secondary">{u['email']}</small></td>
+                    <td><span class="badge badge-{u['role']} text-uppercase">{u['role']}</span></td>
+                    <td>{u['course_or_subject']}</td>
+                    <td>₹{u['total_fee']:.0f}</td>
+                    <td class="text-warning">- ₹{u['fixed_discount']:.0f}</td>
+                    <td class="text-info fw-bold">₹{net_fee:.0f}</td>
+                    <td class="text-success">₹{paid:.0f}</td>
+                    <td class="text-danger fw-bold">₹{remaining:.0f}</td>
+                    <td>
+                        <button class="btn btn-sm btn-outline-warning" data-bs-toggle="modal" data-bs-target="#editFeeModal{u['id']}">Edit Fee</button>
+                        <button class="btn btn-sm btn-success" data-bs-toggle="modal" data-bs-target="#payModal{u['id']}">+ Pay</button>
+                    </td>
+                </tr>
+
+                <!-- Edit Fee Modal -->
+                <div class="modal fade" id="editFeeModal{u['id']}" tabindex="-1">
+                  <div class="modal-dialog">
+                    <form method="POST" action="/admin/update_fee/{u['id']}" class="modal-content">
+                      <div class="modal-header"><h5 class="modal-title">Edit Fee & Discount - {u['name']}</h5></div>
+                      <div class="modal-body">
+                        <div class="mb-3"><label>Total Fee (₹)</label><input type="number" step="0.01" name="total_fee" value="{u['total_fee']}" class="form-control" required></div>
+                        <div class="mb-3"><label>Fixed Discount (₹)</label><input type="number" step="0.01" name="fixed_discount" value="{u['fixed_discount']}" class="form-control" required></div>
+                      </div>
+                      <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-warning">Save</button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+
+                <!-- Add Payment Modal -->
+                <div class="modal fade" id="payModal{u['id']}" tabindex="-1">
+                  <div class="modal-dialog">
+                    <form method="POST" action="/admin/add_payment/{u['id']}" class="modal-content">
+                      <div class="modal-header"><h5 class="modal-title">Record Payment - {u['name']}</h5></div>
+                      <div class="modal-body">
+                        <p class="small text-info">Remaining Balance: ₹{remaining:.0f}</p>
+                        <div class="mb-3"><label>Amount Paid (₹)</label><input type="number" step="0.01" name="amount_paid" max="{remaining}" class="form-control" required></div>
+                        <div class="mb-3"><label>Payment Mode</label>
+                            <select name="payment_mode" class="form-select">
+                                <option>UPI / Online</option><option>Cash</option><option>Bank Transfer</option>
+                            </select>
+                        </div>
+                        <div class="mb-3"><label>Remarks</label><input type="text" name="remarks" placeholder="Installment 1" class="form-control"></div>
+                      </div>
+                      <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+                        <button type="submit" class="btn btn-success">Generate Receipt</button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+                """
+
+            pay_rows = ""
+            for p in payments:
+                pay_rows += f"""
+                <tr>
+                    <td><span class="badge bg-secondary">{p['receipt_no']}</span></td>
+                    <td>{p['user_name']} ({p['user_role']})</td>
+                    <td class="text-success fw-bold">₹{p['amount_paid']:.0f}</td>
+                    <td>{p['payment_mode']}</td>
+                    <td>{p['paid_at']}</td>
+                    <td><a href="/receipt/{p['receipt_no']}" target="_blank" class="btn btn-sm btn-outline-info">View Receipt</a></td>
+                </tr>
+                """
+
+            admin_html = f"""
+            <div class="d-flex justify-content-between align-items-center mb-4">
+                <h3>Admin Control Panel</h3>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-outline-info" data-bs-toggle="modal" data-bs-target="#settingsModal">⚙️ Institute Settings</button>
+                    <button class="btn btn-info fw-bold" data-bs-toggle="modal" data-bs-target="#createAccountModal">+ Add Account</button>
+                </div>
+            </div>
+
+            <!-- Institute Settings Modal -->
+            <div class="modal fade" id="settingsModal" tabindex="-1">
+              <div class="modal-dialog">
+                <form method="POST" action="/admin/update_settings" class="modal-content">
+                  <div class="modal-header"><h5 class="modal-title text-info">Update Institute Details</h5></div>
+                  <div class="modal-body">
+                    <div class="mb-3"><label>Institute Name</label><input type="text" name="institute_name" value="{inst['institute_name']}" class="form-control" required></div>
+                    <div class="mb-3"><label>Logo Image URL</label><input type="url" name="logo_url" value="{inst['logo_url']}" placeholder="https://example.com/logo.png" class="form-control"></div>
+                    <div class="mb-3"><label>Address / Contact Info</label><input type="text" name="address" value="{inst['address']}" class="form-control"></div>
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-info">Save Settings</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <!-- Create Account Modal -->
+            <div class="modal fade" id="createAccountModal" tabindex="-1">
+              <div class="modal-dialog">
+                <form method="POST" action="/admin/create_account" class="modal-content">
+                  <div class="modal-header"><h5 class="modal-title text-info">Create Student / Teacher Account</h5></div>
+                  <div class="modal-body">
+                    <div class="mb-2"><label>Role</label><select name="role" class="form-select"><option value="student">Student</option><option value="teacher">Teacher</option></select></div>
+                    <div class="mb-2"><label>Full Name</label><input type="text" name="name" class="form-control" required></div>
+                    <div class="mb-2"><label>Email Address</label><input type="email" name="email" class="form-control" required></div>
+                    <div class="mb-2"><label>Password</label><input type="text" name="password" class="form-control" required></div>
+                    <div class="mb-2"><label>Course / Subject</label><input type="text" name="course_or_subject" class="form-control"></div>
+                    <div class="row">
+                        <div class="col-6 mb-2"><label>Total Fee (₹)</label><input type="number" step="0.01" name="total_fee" value="0" class="form-control" required></div>
+                        <div class="col-6 mb-2"><label>Fixed Discount (₹)</label><input type="number" step="0.01" name="fixed_discount" value="0" class="form-control" required></div>
+                    </div>
+                  </div>
+                  <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-info">Create</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            <div class="card p-3 mb-4">
+                <h5 class="mb-3">Manage Users</h5>
+                <div class="table-responsive">
+                    <table class="table table-dark table-hover align-middle">
+                        <thead><tr><th>User</th><th>Role</th><th>Course</th><th>Total Fee</th><th>Disc.</th><th>Net</th><th>Paid</th><th>Remain</th><th>Actions</th></tr></thead>
+                        <tbody>{user_rows or '<tr><td colspan="9" class="text-center text-secondary">No users found.</td></tr>'}</tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="card p-3">
+                <h5 class="mb-3">Payment History & Receipts</h5>
+                <div class="table-responsive">
+                    <table class="table table-dark table-hover align-middle">
+                        <thead><tr><th>Receipt #</th><th>Name</th><th>Amount</th><th>Mode</th><th>Date</th><th>Action</th></tr></thead>
+                        <tbody>{pay_rows or '<tr><td colspan="6" class="text-center text-secondary">No payments yet.</td></tr>'}</tbody>
+                    </table>
+                </div>
+            </div>
             """
+            conn.close()
+            return render_template_string(BASE_HTML, content=admin_html, inst=inst)
+
+        # Student/Teacher view
+        u = conn.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
+        payments = conn.execute("SELECT * FROM payments WHERE user_id = %s ORDER BY id DESC", (user_id,)).fetchall()
+        paid = sum(p["amount_paid"] for p in payments)
+        net_fee = max(0, u["total_fee"] - u["fixed_discount"])
+        remaining = max(0, net_fee - paid)
+        conn.close()
 
         pay_rows = ""
         for p in payments:
             pay_rows += f"""
             <tr>
-                <td><span class="badge bg-secondary">{p['receipt_no']}</span></td>
-                <td>{p['user_name']} ({p['user_role']})</td>
+                <td><span class="badge bg-info text-dark">{p['receipt_no']}</span></td>
                 <td class="text-success fw-bold">₹{p['amount_paid']:.0f}</td>
                 <td>{p['payment_mode']}</td>
+                <td>{p['remarks']}</td>
                 <td>{p['paid_at']}</td>
-                <td><a href="/receipt/{p['receipt_no']}" target="_blank" class="btn btn-sm btn-outline-info">View Receipt</a></td>
+                <td><a href="/receipt/{p['receipt_no']}" target="_blank" class="btn btn-sm btn-outline-light">Download Receipt</a></td>
             </tr>
             """
 
-        admin_html = f"""
-        <div class="d-flex justify-content-between align-items-center mb-4">
-            <h3>Admin Control Panel</h3>
-            <div class="d-flex gap-2">
-                <button class="btn btn-outline-info" data-bs-toggle="modal" data-bs-target="#settingsModal">⚙️ Institute Settings</button>
-                <button class="btn btn-info fw-bold" data-bs-toggle="modal" data-bs-target="#createAccountModal">+ Add Account</button>
-            </div>
-        </div>
-
-        <!-- Institute Settings Modal -->
-        <div class="modal fade" id="settingsModal" tabindex="-1">
-          <div class="modal-dialog">
-            <form method="POST" action="/admin/update_settings" class="modal-content">
-              <div class="modal-header"><h5 class="modal-title text-info">Update Institute Details</h5></div>
-              <div class="modal-body">
-                <div class="mb-3"><label>Institute Name</label><input type="text" name="institute_name" value="{inst['institute_name']}" class="form-control" required></div>
-                <div class="mb-3"><label>Logo Image URL</label><input type="url" name="logo_url" value="{inst['logo_url']}" placeholder="https://example.com/logo.png" class="form-control"></div>
-                <div class="mb-3"><label>Address / Contact Info</label><input type="text" name="address" value="{inst['address']}" class="form-control"></div>
-              </div>
-              <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="submit" class="btn btn-info">Save Settings</button>
-              </div>
-            </form>
-          </div>
-        </div>
-
-        <!-- Create Account Modal -->
-        <div class="modal fade" id="createAccountModal" tabindex="-1">
-          <div class="modal-dialog">
-            <form method="POST" action="/admin/create_account" class="modal-content">
-              <div class="modal-header"><h5 class="modal-title text-info">Create Student / Teacher Account</h5></div>
-              <div class="modal-body">
-                <div class="mb-2"><label>Role</label><select name="role" class="form-select"><option value="student">Student</option><option value="teacher">Teacher</option></select></div>
-                <div class="mb-2"><label>Full Name</label><input type="text" name="name" class="form-control" required></div>
-                <div class="mb-2"><label>Email Address</label><input type="email" name="email" class="form-control" required></div>
-                <div class="mb-2"><label>Password</label><input type="text" name="password" class="form-control" required></div>
-                <div class="mb-2"><label>Course / Subject</label><input type="text" name="course_or_subject" class="form-control"></div>
-                <div class="row">
-                    <div class="col-6 mb-2"><label>Total Fee (₹)</label><input type="number" step="0.01" name="total_fee" value="0" class="form-control" required></div>
-                    <div class="col-6 mb-2"><label>Fixed Discount (₹)</label><input type="number" step="0.01" name="fixed_discount" value="0" class="form-control" required></div>
+        user_html = f"""
+        <div class="card p-4 mb-4">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <h3 class="text-info mb-1">Welcome, {u['name']}</h3>
+                    <p class="text-secondary mb-0">Email: {u['email']} | Course: <strong>{u['course_or_subject']}</strong></p>
                 </div>
-              </div>
-              <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-                <button type="submit" class="btn btn-info">Create</button>
-              </div>
-            </form>
-          </div>
-        </div>
-
-        <div class="card p-3 mb-4">
-            <h5 class="mb-3">Manage Users</h5>
-            <div class="table-responsive">
-                <table class="table table-dark table-hover align-middle">
-                    <thead><tr><th>User</th><th>Role</th><th>Course</th><th>Total Fee</th><th>Disc.</th><th>Net</th><th>Paid</th><th>Remain</th><th>Actions</th></tr></thead>
-                    <tbody>{user_rows or '<tr><td colspan="9" class="text-center text-secondary">No users found.</td></tr>'}</tbody>
-                </table>
+                <span class="badge badge-{u['role']} fs-6 text-uppercase">{u['role']}</span>
             </div>
         </div>
-
-        <div class="card p-3">
-            <h5 class="mb-3">Payment History & Receipts</h5>
+        <div class="row g-3 mb-4 text-center">
+            <div class="col-md-3"><div class="card p-3"><small class="text-secondary">Total Fee</small><h4>₹{u['total_fee']:.0f}</h4></div></div>
+            <div class="col-md-3"><div class="card p-3"><small class="text-warning">Fixed Discount</small><h4 class="text-warning">- ₹{u['fixed_discount']:.0f}</h4></div></div>
+            <div class="col-md-3"><div class="card p-3"><small class="text-success">Paid</small><h4 class="text-success">₹{paid:.0f}</h4></div></div>
+            <div class="col-md-3"><div class="card p-3"><small class="text-danger">Remaining</small><h4 class="text-danger">₹{remaining:.0f}</h4></div></div>
+        </div>
+        <div class="card p-4">
+            <h5 class="mb-3">Your Payment Receipts</h5>
             <div class="table-responsive">
                 <table class="table table-dark table-hover align-middle">
-                    <thead><tr><th>Receipt #</th><th>Name</th><th>Amount</th><th>Mode</th><th>Date</th><th>Action</th></tr></thead>
-                    <tbody>{pay_rows or '<tr><td colspan="6" class="text-center text-secondary">No payments yet.</td></tr>'}</tbody>
+                    <thead><tr><th>Receipt No</th><th>Amount Paid</th><th>Mode</th><th>Remarks</th><th>Date</th><th>Action</th></tr></thead>
+                    <tbody>{pay_rows or '<tr><td colspan="6" class="text-center text-secondary">No records found.</td></tr>'}</tbody>
                 </table>
             </div>
         </div>
         """
-        conn.close()
-        return render_template_string(BASE_HTML, content=admin_html, inst=inst)
-
-    # Student/Teacher view
-    u = conn.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
-    payments = conn.execute("SELECT * FROM payments WHERE user_id = %s ORDER BY id DESC", (user_id,)).fetchall()
-    paid = sum(p["amount_paid"] for p in payments)
-    net_fee = max(0, u["total_fee"] - u["fixed_discount"])
-    remaining = max(0, net_fee - paid)
-    conn.close()
-
-    pay_rows = ""
-    for p in payments:
-        pay_rows += f"""
-        <tr>
-            <td><span class="badge bg-info text-dark">{p['receipt_no']}</span></td>
-            <td class="text-success fw-bold">₹{p['amount_paid']:.0f}</td>
-            <td>{p['payment_mode']}</td>
-            <td>{p['remarks']}</td>
-            <td>{p['paid_at']}</td>
-            <td><a href="/receipt/{p['receipt_no']}" target="_blank" class="btn btn-sm btn-outline-light">Download Receipt</a></td>
-        </tr>
-        """
-
-    user_html = f"""
-    <div class="card p-4 mb-4">
-        <div class="d-flex justify-content-between align-items-center">
-            <div>
-                <h3 class="text-info mb-1">Welcome, {u['name']}</h3>
-                <p class="text-secondary mb-0">Email: {u['email']} | Course: <strong>{u['course_or_subject']}</strong></p>
-            </div>
-            <span class="badge badge-{u['role']} fs-6 text-uppercase">{u['role']}</span>
-        </div>
-    </div>
-    <div class="row g-3 mb-4 text-center">
-        <div class="col-md-3"><div class="card p-3"><small class="text-secondary">Total Fee</small><h4>₹{u['total_fee']:.0f}</h4></div></div>
-        <div class="col-md-3"><div class="card p-3"><small class="text-warning">Fixed Discount</small><h4 class="text-warning">- ₹{u['fixed_discount']:.0f}</h4></div></div>
-        <div class="col-md-3"><div class="card p-3"><small class="text-success">Paid</small><h4 class="text-success">₹{paid:.0f}</h4></div></div>
-        <div class="col-md-3"><div class="card p-3"><small class="text-danger">Remaining</small><h4 class="text-danger">₹{remaining:.0f}</h4></div></div>
-    </div>
-    <div class="card p-4">
-        <h5 class="mb-3">Your Payment Receipts</h5>
-        <div class="table-responsive">
-            <table class="table table-dark table-hover align-middle">
-                <thead><tr><th>Receipt No</th><th>Amount Paid</th><th>Mode</th><th>Remarks</th><th>Date</th><th>Action</th></tr></thead>
-                <tbody>{pay_rows or '<tr><td colspan="6" class="text-center text-secondary">No records found.</td></tr>'}</tbody>
-            </table>
-        </div>
-    </div>
-    """
-    return render_template_string(BASE_HTML, content=user_html, inst=inst)
+        return render_template_string(BASE_HTML, content=user_html, inst=inst)
+    except Exception as e:
+        return f"<h3 style='color:red; padding:20px;'>Database Connection Error: {e}</h3>"
 
 @app.route("/admin/update_settings", methods=["POST"])
 @login_required
 @admin_required
 def update_settings():
-    name = request.form.get("institute_name", "My Institute").strip()
+    name = request.form.get("institute_name", "OpenTech Academy").strip()
     logo = request.form.get("logo_url", "").strip()
     address = request.form.get("address", "").strip()
     conn = get_db()
@@ -394,6 +449,38 @@ def create_account():
         flash("Email already exists!", "danger")
     finally:
         conn.close()
+    return redirect(url_for("dashboard"))
+
+@app.route("/admin/update_fee/<int:user_id>", methods=["POST"])
+@login_required
+@admin_required
+def update_fee(user_id):
+    total_fee = float(request.form.get("total_fee", 0))
+    fixed_discount = float(request.form.get("fixed_discount", 0))
+    conn = get_db()
+    conn.execute("UPDATE users SET total_fee = %s, fixed_discount = %s WHERE id = %s", (total_fee, fixed_discount, user_id))
+    conn.commit()
+    conn.close()
+    flash("Fee updated successfully!", "success")
+    return redirect(url_for("dashboard"))
+
+@app.route("/admin/add_payment/<int:user_id>", methods=["POST"])
+@login_required
+@admin_required
+def add_payment(user_id):
+    amount_paid = float(request.form.get("amount_paid", 0))
+    payment_mode = request.form.get("payment_mode")
+    remarks = request.form.get("remarks", "")
+    receipt_no = f"OTA-{datetime.now().strftime('%Y%m%d%H%M%S')}"
+
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO payments (receipt_no, user_id, amount_paid, payment_mode, remarks, paid_at) VALUES (%s, %s, %s, %s, %s, %s)",
+        (receipt_no, user_id, amount_paid, payment_mode, remarks, datetime.now().strftime("%Y-%m-%d %H:%M"))
+    )
+    conn.commit()
+    conn.close()
+    flash(f"Payment recorded! Receipt {receipt_no} generated.", "success")
     return redirect(url_for("dashboard"))
 
 @app.route("/receipt/<receipt_no>")
@@ -452,3 +539,5 @@ def logout():
 if __name__ == "__main__":
     init_db()
     app.run(debug=True, port=5000)
+else:
+    init_db()
