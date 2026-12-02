@@ -47,7 +47,6 @@ def init_db():
             created_at TEXT
         )''')
         
-        # Safely add institute_id column if missing in existing table
         c.execute('''ALTER TABLE users ADD COLUMN IF NOT EXISTS institute_id INTEGER DEFAULT 1''')
 
         # 3. Payments table
@@ -144,7 +143,7 @@ BASE_HTML = """
 <body>
 <nav class="navbar navbar-expand-lg navbar-dark px-4 py-3">
     <a class="navbar-brand fw-bold text-info" href="/">
-        ⚡ Portal
+        ⚡ OpenTech Portal
     </a>
     <div class="ms-auto d-flex align-items-center gap-3">
         {% if session.get('user_id') %}
