@@ -342,57 +342,96 @@ def login():
     </body>
     </html>
     """, s=s)
-
-
 @app.route("/dashboard")
 @login_required
 def dashboard():
     s = get_settings()
-    conn = get_db()
-    c = conn.cursor()
+    try:
+        conn = get_db()
+        c = conn.cursor()
 
-    if session["role"] != "admin":
-        # Non-admin user view (Student / Teacher)
-        c.execute("SELECT * FROM users WHERE id = %s", (session["user_id"],))
-        u = c.fetchone()
-        student_data = None
-        payments = []
-        if u["role"] == "student" and u["linked_id"]:
-            c.execute("SELECT * FROM students WHERE id = %s", (u["linked_id"],))
-            student_data = c.fetchone()
-            c.execute("SELECT * FROM payments WHERE student_id = %s ORDER BY id DESC", (u["linked_id"],))
-            payments = c.fetchall()
+        if session["role"] != "admin":
+            c.execute("SELECT * FROM users WHERE id = %s", (session["user_id"],))
+            u = c.fetchone()
+            student_data = None
+            payments = []
+            if u and u["role"] == "student" and u.get("linked_id"):
+                c.execute("SELECT * FROM students WHERE id = %s", (u["linked_id"],))
+                student_data = c.fetchone()
+                c.execute("SELECT * FROM payments WHERE student_id = %s ORDER BY id DESC", (u["linked_id"],))
+                payments = c.fetchall()
+            conn.close()
+
+            pay_rows = "".join([
+                f"<tr><td>OTA-R-{p['id']:06d}</td><td>{p['paid_date']}</td><td class='text-success fw-bold'>{rupees(p['amount'])}</td><td>{p['mode']}</td><td><a href='/receipt/{p['id']}' target='_blank' class='btn btn-sm btn-info'>Print Receipt</a></td></tr>"
+                for p in payments
+            ])
+            info_html = ""
+            if student_data:
+                total_fee = float(student_data["course_fee"] or 0) + float(student_data["admission_fee"] or 0)
+                paid = sum(float(p["amount"] or 0) for p in payments)
+                due = max(0, total_fee - paid)
+                info_html = f\"\"\"
+                <div class="row g-3 mb-4">
+                    <div class="col-md-4"><div class="card p-3"><small class="text-secondary">Course</small><h5>{student_data['course_name']}</h5></div></div>
+                    <div class="col-md-4"><div class="card p-3"><small class="text-secondary">Total Payable</small><h5>{rupees(total_fee)}</h5></div></div>
+                    <div class="col-md-4"><div class="card p-3"><small class="text-danger">Balance Due</small><h5 class="text-danger">{rupees(due)}</h5></div></div>
+                </div>
+                <div class="card p-3">
+                    <h5>My Fee Receipts</h5>
+                    <table class="table table-dark mt-2">
+                        <thead><tr><th>Receipt No</th><th>Date</th><th>Amount</th><th>Mode</th><th>Action</th></tr></thead>
+                        <tbody>{pay_rows or '<tr><td colspan="5">No payments found.</td></tr>'}</tbody>
+                    </table>
+                </div>
+                \"\"\"
+            content = f\"\"\"
+            <h2 class="fw-bold mb-1">Welcome, {session.get('user_name')}</h2>
+            <p class="text-secondary mb-4">Portal Role: {session.get('role','').capitalize()}</p>
+            {info_html}
+            \"\"\"
+            return render_template_string(LAYOUT, title="Dashboard", active="dashboard", s=s, content=content)
+
+        # Admin Dashboard
+        month = date.today().strftime("%Y-%m")
+        c.execute("SELECT COUNT(*) FROM students")
+        total_students = c.fetchone()[0]
+
+        c.execute("SELECT COALESCE(SUM(amount), 0) FROM payments WHERE substr(paid_date, 1, 7) = %s", (month,))
+        month_fees = c.fetchone()[0]
+
+        c.execute("SELECT COALESCE(SUM(amount), 0) FROM teacher_payments WHERE substr(paid_date, 1, 7) = %s", (month,))
+        month_teacher = c.fetchone()[0]
+
+        c.execute("SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE substr(paid_date, 1, 7) = %s", (month,))
+        month_expense = c.fetchone()[0]
+
+        c.execute(\"\"\"
+            SELECT COALESCE(SUM(s.course_fee + s.admission_fee - COALESCE(p.paid, 0)), 0)
+            FROM students s
+            LEFT JOIN (SELECT student_id, SUM(amount) paid FROM payments GROUP BY student_id) p
+            ON p.student_id = s.id
+        \"\"\")
+        pending_fees = max(0, c.fetchone()[0])
         conn.close()
 
-        pay_rows = "".join([
-            f"<tr><td>OTA-R-{p['id']:06d}</td><td>{p['paid_date']}</td><td class='text-success fw-bold'>{rupees(p['amount'])}</td><td>{p['mode']}</td><td><a href='/receipt/{p['id']}' target='_blank' class='btn btn-sm btn-info'>Print Receipt</a></td></tr>"
-            for p in payments
-        ])
-        info_html = ""
-        if student_data:
-            total_fee = float(student_data["course_fee"] or 0) + float(student_data["admission_fee"] or 0)
-            paid = sum(float(p["amount"] or 0) for p in payments)
-            due = max(0, total_fee - paid)
-            info_html = f"""
-            <div class="row g-3 mb-4">
-                <div class="col-md-4"><div class="card p-3"><small class="text-secondary">Course</small><h5>{student_data['course_name']}</h5></div></div>
-                <div class="col-md-4"><div class="card p-3"><small class="text-secondary">Total Payable</small><h5>{rupees(total_fee)}</h5></div></div>
-                <div class="col-md-4"><div class="card p-3"><small class="text-danger">Balance Due</small><h5 class="text-danger">{rupees(due)}</h5></div></div>
-            </div>
-            <div class="card p-3">
-                <h5>My Fee Receipts</h5>
-                <table class="table table-dark mt-2">
-                    <thead><tr><th>Receipt No</th><th>Date</th><th>Amount</th><th>Mode</th><th>Action</th></tr></thead>
-                    <tbody>{pay_rows or '<tr><td colspan="5">No payments found.</td></tr>'}</tbody>
-                </table>
-            </div>
-            """
-        content = f"""
-        <h2 class="fw-bold mb-1">Welcome, {session['user_name']}</h2>
-        <p class="text-secondary mb-4">Portal Role: {session['role'].capitalize()}</p>
-        {info_html}
-        """
+        net_cash = float(month_fees) - float(month_teacher) - float(month_expense)
+
+        content = f\"\"\"
+        <h2 class="fw-bold mb-1">Dashboard</h2>
+        <p class="text-secondary mb-4">Center ka current overview ({month})</p>
+        <div class="row g-3">
+            <div class="col-md-4"><div class="card p-4"><span class="text-secondary">Total Students</span><h3 class="text-info fw-bold mt-2">{total_students}</h3></div></div>
+            <div class="col-md-4"><div class="card p-4"><span class="text-secondary">This Month Fee Collection</span><h3 class="text-success fw-bold mt-2">{rupees(month_fees)}</h3></div></div>
+            <div class="col-md-4"><div class="card p-4"><span class="text-secondary">Pending Fees</span><h3 class="text-danger fw-bold mt-2">{rupees(pending_fees)}</h3></div></div>
+            <div class="col-md-4"><div class="card p-4"><span class="text-secondary">Teacher Payments (This Month)</span><h3 class="text-warning fw-bold mt-2">{rupees(month_teacher)}</h3></div></div>
+            <div class="col-md-4"><div class="card p-4"><span class="text-secondary">Other Expenses (This Month)</span><h3 class="text-warning fw-bold mt-2">{rupees(month_expense)}</h3></div></div>
+            <div class="col-md-4"><div class="card p-4"><span class="text-secondary">Net Cash This Month</span><h3 class="text-info fw-bold mt-2">{rupees(net_cash)}</h3></div></div>
+        </div>
+        \"\"\"
         return render_template_string(LAYOUT, title="Dashboard", active="dashboard", s=s, content=content)
+    except Exception as e:
+        return f"<div style='color:white; padding:20px;'><h3>Dashboard Error:</h3><pre>{e}</pre></div>"
 
     # Admin Dashboard
     month = date.today().strftime("%Y-%m")
