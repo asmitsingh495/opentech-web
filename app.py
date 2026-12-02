@@ -7,11 +7,11 @@ from flask import Flask, render_template_string, request, redirect, url_for, ses
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "adolf@2009")
+app.secret_key = os.environ.get("SECRET_KEY", "opentech-secret-key-2026")
 
 # Master Admin Credentials (Render Environment Variables se aayenge)
-MASTER_ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "asmitsingh495@gmail.com").strip().lower()
-MASTER_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "asmit@2009$singh")
+MASTER_ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@opentech.in").strip().lower()
+MASTER_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@123")
 
 def get_db():
     database_url = os.environ.get("DATABASE_URL")
@@ -78,7 +78,6 @@ def init_db():
                 (1, "Master Admin", MASTER_ADMIN_EMAIL, generate_password_hash(MASTER_ADMIN_PASSWORD), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
             )
         else:
-            # Agar email already hai lekin password update karna ho environment variable ke mutabiq
             c.execute(
                 "UPDATE users SET password_hash = %s, role = 'admin' WHERE email = %s",
                 (generate_password_hash(MASTER_ADMIN_PASSWORD), MASTER_ADMIN_EMAIL)
@@ -110,7 +109,9 @@ def admin_required(f):
 def get_institute(institute_id=1):
     try:
         conn = get_db()
-        inst = conn.execute("SELECT * FROM institutes WHERE id = %s", (institute_id,)).fetchone()
+        c = conn.cursor()
+        c.execute("SELECT * FROM institutes WHERE id = %s", (institute_id,))
+        inst = c.fetchone()
         conn.close()
         if inst:
             return inst
@@ -180,7 +181,9 @@ def login():
         password = request.form.get("password", "")
         try:
             conn = get_db()
-            user = conn.execute("SELECT * FROM users WHERE email = %s", (email,)).fetchone()
+            c = conn.cursor()
+            c.execute("SELECT * FROM users WHERE email = %s", (email,))
+            user = c.fetchone()
             conn.close()
             if user and check_password_hash(user["password_hash"], password):
                 session["user_id"] = user["id"]
@@ -216,20 +219,24 @@ def dashboard():
     inst = get_institute(institute_id)
     try:
         conn = get_db()
+        c = conn.cursor()
         role = session["role"]
         user_id = session["user_id"]
 
         if role == "admin":
-            users = conn.execute("SELECT * FROM users WHERE id != %s ORDER BY id DESC", (user_id,)).fetchall()
-            payments = conn.execute("""
+            c.execute("SELECT * FROM users WHERE id != %s ORDER BY id DESC", (user_id,))
+            users = c.fetchall()
+            c.execute("""
                 SELECT p.*, u.name as user_name, u.email as user_email, u.role as user_role 
                 FROM payments p JOIN users u ON p.user_id = u.id 
                 ORDER BY p.id DESC
-            """).fetchall()
+            """)
+            payments = c.fetchall()
             
             user_rows = ""
             for u in users:
-                paid = conn.execute("SELECT COALESCE(SUM(amount_paid), 0) FROM payments WHERE user_id = %s", (u["id"],)).fetchone()[0]
+                c.execute("SELECT COALESCE(SUM(amount_paid), 0) FROM payments WHERE user_id = %s", (u["id"],))
+                paid = c.fetchone()[0]
                 net_fee = max(0, u["total_fee"] - u["fixed_discount"])
                 remaining = max(0, net_fee - paid)
                 user_rows += f"""
@@ -393,12 +400,15 @@ def dashboard():
             return render_template_string(BASE_HTML, content=admin_html)
 
         # Student/Teacher view
-        u = conn.execute("SELECT * FROM users WHERE id = %s", (user_id,)).fetchone()
-        payments = conn.execute("SELECT * FROM payments WHERE user_id = %s ORDER BY id DESC", (user_id,)).fetchall()
+        c.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+        u = c.fetchone()
+        c.execute("SELECT * FROM payments WHERE user_id = %s ORDER BY id DESC", (user_id,))
+        payments = c.fetchall()
+        conn.close()
+
         paid = sum(p["amount_paid"] for p in payments)
         net_fee = max(0, u["total_fee"] - u["fixed_discount"])
         remaining = max(0, net_fee - paid)
-        conn.close()
 
         pay_rows = ""
         for p in payments:
@@ -460,7 +470,8 @@ def update_settings():
     logo = request.form.get("logo_url", "").strip()
     address = request.form.get("address", "").strip()
     conn = get_db()
-    conn.execute("UPDATE institutes SET institute_name = %s, logo_url = %s, address = %s WHERE id = %s", (name, logo, address, institute_id))
+    c = conn.cursor()
+    c.execute("UPDATE institutes SET institute_name = %s, logo_url = %s, address = %s WHERE id = %s", (name, logo, address, institute_id))
     conn.commit()
     conn.close()
     flash("Institute branding updated successfully!", "success")
@@ -480,8 +491,9 @@ def create_account():
     fixed_discount = float(request.form.get("fixed_discount", 0))
 
     conn = get_db()
+    c = conn.cursor()
     try:
-        conn.execute(
+        c.execute(
             "INSERT INTO users (institute_id, name, email, password_hash, role, course_or_subject, total_fee, fixed_discount, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (institute_id, name, email, generate_password_hash(password), role, course, total_fee, fixed_discount, datetime.now().strftime("%Y-%m-%d %H:%M"))
         )
@@ -500,7 +512,8 @@ def update_fee(user_id):
     total_fee = float(request.form.get("total_fee", 0))
     fixed_discount = float(request.form.get("fixed_discount", 0))
     conn = get_db()
-    conn.execute("UPDATE users SET total_fee = %s, fixed_discount = %s WHERE id = %s", (total_fee, fixed_discount, user_id))
+    c = conn.cursor()
+    c.execute("UPDATE users SET total_fee = %s, fixed_discount = %s WHERE id = %s", (total_fee, fixed_discount, user_id))
     conn.commit()
     conn.close()
     flash("Fee & discount updated successfully!", "success")
@@ -516,7 +529,8 @@ def add_payment(user_id):
     receipt_no = f"REC-{datetime.now().strftime('%Y%m%d%H%M%S')}"
 
     conn = get_db()
-    conn.execute(
+    c = conn.cursor()
+    c.execute(
         "INSERT INTO payments (receipt_no, user_id, amount_paid, payment_mode, remarks, paid_at) VALUES (%s, %s, %s, %s, %s, %s)",
         (receipt_no, user_id, amount_paid, payment_mode, remarks, datetime.now().strftime("%Y-%m-%d %H:%M"))
     )
@@ -529,10 +543,12 @@ def add_payment(user_id):
 @login_required
 def view_receipt(receipt_no):
     conn = get_db()
-    payment = conn.execute("""
+    c = conn.cursor()
+    c.execute("""
         SELECT p.*, u.name, u.email, u.role, u.course_or_subject, u.total_fee, u.fixed_discount, u.institute_id
         FROM payments p JOIN users u ON p.user_id = u.id WHERE p.receipt_no = %s
-    """, (receipt_no,)).fetchone()
+    """, (receipt_no,))
+    payment = c.fetchone()
     
     if not payment:
         conn.close()
