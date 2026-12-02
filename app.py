@@ -24,14 +24,16 @@ def init_db():
     try:
         conn = get_db()
         c = conn.cursor()
-        # Institutes table
+        
+        # 1. Institutes table
         c.execute('''CREATE TABLE IF NOT EXISTS institutes (
             id SERIAL PRIMARY KEY,
             institute_name TEXT NOT NULL,
             logo_url TEXT DEFAULT '',
             address TEXT DEFAULT ''
         )''')
-        # Users table (Admin, Teacher, Student)
+        
+        # 2. Users table (Admin, Teacher, Student)
         c.execute('''CREATE TABLE IF NOT EXISTS users (
             id SERIAL PRIMARY KEY,
             institute_id INTEGER DEFAULT 1,
@@ -48,7 +50,7 @@ def init_db():
         # Safely add institute_id column if missing in existing table
         c.execute('''ALTER TABLE users ADD COLUMN IF NOT EXISTS institute_id INTEGER DEFAULT 1''')
 
-        # Payments table
+        # 3. Payments table
         c.execute('''CREATE TABLE IF NOT EXISTS payments (
             id SERIAL PRIMARY KEY,
             receipt_no TEXT UNIQUE NOT NULL,
@@ -68,15 +70,23 @@ def init_db():
                 ("OpenTech Academy", "", "India")
             )
 
-        # Master Admin Create/Sync karein
+        # Master Admin User Database mein pehle se create/sync karein
         c.execute("SELECT * FROM users WHERE email = %s", (MASTER_ADMIN_EMAIL,))
         if not c.fetchone():
             c.execute(
                 "INSERT INTO users (institute_id, name, email, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
                 (1, "Master Admin", MASTER_ADMIN_EMAIL, generate_password_hash(MASTER_ADMIN_PASSWORD), "admin", datetime.now().strftime("%Y-%m-%d %H:%M"))
             )
+        else:
+            # Agar email already hai lekin password update karna ho environment variable ke mutabiq
+            c.execute(
+                "UPDATE users SET password_hash = %s, role = 'admin' WHERE email = %s",
+                (generate_password_hash(MASTER_ADMIN_PASSWORD), MASTER_ADMIN_EMAIL)
+            )
+
         conn.commit()
         conn.close()
+        print("Database initialized successfully with Master Admin!")
     except Exception as e:
         print(f"Database Init Error: {e}")
 
