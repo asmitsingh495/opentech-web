@@ -7,11 +7,11 @@ from flask import Flask, render_template_string, request, redirect, url_for, ses
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "opentech-secret-key-2026")
+app.secret_key = os.environ.get("SECRET_KEY", "adolf@2009")
 
 # Master Admin Credentials (Render Environment Variables se aayenge)
-MASTER_ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@opentech.in").strip().lower()
-MASTER_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "Admin@123")
+MASTER_ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "asmitsingh495@gmail.com").strip().lower()
+MASTER_ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "asmit@2009$singh")
 
 def get_db():
     database_url = os.environ.get("DATABASE_URL")
